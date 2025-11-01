@@ -1,0 +1,68 @@
+name: Go module auto tag
+
+on:
+  push:
+    branches:
+      - main
+      - master
+
+permissions:
+  contents: write
+
+jobs:
+  tag:
+    runs-on: docker
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Get latest tag
+        id: get_tag
+        run: |
+          git fetch --tags
+          TAG=$(git tag --list 'v*' --sort=-v:refname | head -n 1)
+          if [ -z "$TAG" ]; then
+            echo "tag=v0.1.0" >> $GITHUB_OUTPUT
+          else
+            echo "tag=$TAG" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Bump patch
+        id: bump
+        run: |
+          CUR=${{ steps.get_tag.outputs.tag }}
+          if [ "$CUR" = "v0.1.0" ]; then
+            echo "new_tag=$CUR" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+
+          STRIPPED=${CUR#v}
+          IFS='.' read -r MAJOR MINOR PATCH <<EOF
+$STRIPPED
+EOF
+          PATCH=$((PATCH+1))
+          NEW_TAG="v${MAJOR}.${MINOR}.${PATCH}"
+          echo "new_tag=$NEW_TAG" >> $GITHUB_OUTPUT
+
+      - name: Push tag
+        env:
+          # Forgejo/Gitea обычно подсовывает этот токен
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          NEW_TAG=${{ steps.bump.outputs.new_tag }}
+
+          # на всякий случай укажем url с токеном, если runner без push-прав
+          REPO_URL=$(git config --get remote.origin.url)
+
+          if [ -n "$GITHUB_TOKEN" ]; then
+            # https -> https://token@host/owner/repo.git
+            AUTH_URL=$(echo "$REPO_URL" | sed -E "s#https://#https://${GITHUB_TOKEN}@#")
+            git tag "$NEW_TAG"
+            git push "$AUTH_URL" "$NEW_TAG"
+          else
+            # если токена нет, пробуем обычным пушем (для self-hosted с SSH)
+            git tag "$NEW_TAG"
+            git push origin "$NEW_TAG"
+          fi
